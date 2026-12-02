@@ -512,6 +512,24 @@
     tiles.appendChild(metric === 'cost'
       ? tile('Cost in window', F.usd(tot.cost), null, F.full(tot.tokens) + ' tokens')
       : tile('Tokens in window', F.tokens(tot.tokens), null, F.full(tot.tokens) + ' tokens, ' + F.usd(tot.cost)));
+    var winLabel = S.windowDef(state.win).label;
+    var fav = rows.length ? rows[0] : null;
+    if (fav && tot.tokens > 0) {
+      var favShare = fav.tokens / tot.tokens;
+      var favPct = S.pctText(Math.min(1, Math.max(0, favShare)));
+      var favName = fav.model || fav.key;
+      var favSub = (fav.effort ? fav.effort + ' | ' : '') + F.tokens(fav.tokens) + ' tokens (' + favPct + ' of tokens)';
+      var favTitle = (fav.key || favName) + ': ' + F.full(fav.tokens) + ' tokens, ' + F.usd(fav.cost) +
+        ' in the last ' + winLabel + ' (' + favPct + ' of provider tokens)' + (fav.effort ? ', effort ' + fav.effort : '');
+      var favTile = tile('Favourite Model', favName, favSub, favTitle);
+      favTile.classList.add('tile-fav');
+      tiles.appendChild(favTile);
+    } else {
+      var emptyFav = tile('Favourite Model', 'n/a', rows.length ? 'no tokens in window' : 'no usage in window',
+        'Most used model by tokens in the last ' + winLabel);
+      emptyFav.classList.add('tile-fav');
+      tiles.appendChild(emptyFav);
+    }
     var cacheTile = function () {
       var clamp0 = function (x) { return Math.abs(x) < 1e-9 ? 0 : Math.max(0, x); };
       var hit = S.cacheHitRate(tot);
