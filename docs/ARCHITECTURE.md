@@ -1,6 +1,6 @@
 # Architecture
 
-Final design of the combined Claude, Cursor, opencode and OpenAI token usage dashboard. The review that led to it is in `docs/ARCHITECTURE-REVIEW.md`. The exact module signatures, table definitions and JSON shape are in `docs/DATA-CONTRACT.md`, which is the authority; this page explains how the parts fit together and does not repeat it.
+Final design of the combined Claude, Cursor, opencode, OpenAI and Other providers token usage dashboard. The review that led to it is in `docs/ARCHITECTURE-REVIEW.md`. The exact module signatures, table definitions and JSON shape are in `docs/DATA-CONTRACT.md`, which is the authority; this page explains how the parts fit together and does not repeat it.
 
 ## Overview
 
@@ -58,7 +58,10 @@ flowchart LR
 | Entry point | `collector/collect.py` | Takes the lock, runs all three adapters and the plan lookups, prunes, builds and writes `usage.json`. One platform failing never blocks the others |
 | Claude adapter | `collector/adapters/claude.py` | Reads transcripts incrementally, builds subagent runs from transcripts and the hook log |
 | Cursor adapter | `collector/adapters/cursor.py` | Reads the sign-in token, fetches usage events incrementally, reads the hook log, builds subagent runs |
-| opencode adapter | `collector/adapters/opencode.py` | Reads opencode's SQLite database read-only (v2 layout), builds usage rows and subagent runs from child sessions |
+| opencode adapter | `collector/adapters/opencode.py` | Reads opencode's SQLite database read-only (v2 layout), builds usage rows and subagent runs from child sessions; files non-own providers under Other |
+| Filament adapter | `collector/adapters/filament.py` | Tails Filament's `requests.jsonl`, counts direct provider requests only (not its `agent-loop` duplicates or coding agents), labels them `filament/<provider>/<model>[-effort]` |
+| Pi adapter | `collector/adapters/pi.py` | Walks Pi's session JSONL files, counts assistant, toolResult, usage and compaction usage, labels them `pi/<provider>/<model>[-effort]` |
+| Labels | `collector/labels.py` | `harness_label` and `split_suffix` shared by the Other providers readers |
 | Plan modules | `collector/plan/` | `claude_plan.py` (OAuth usage endpoint), `cursor_plan.py` (usage summary and fallbacks), `opencode_plan.py` (no plan quota), `__init__.py` (shared throttle) |
 | Store | `collector/store.py` | SQLite in WAL mode: minute buckets, session totals, costs, subagent runs, plan samples, seen keys, key-value state |
 | Aggregation | `collector/aggregate.py` | Cost allocation, sparse series, subagent runs, plan block |
@@ -85,7 +88,18 @@ Opening or refreshing the dashboard spends no model tokens.
 
 ## Providers recorded by opencode
 
-`collector/providers.py` lists the model providers that opencode records but that get their own column: Google, DeepSeek, NVIDIA, Mistral, Qwen, Meta, GitHub Copilot, xAI Grok and Cloudflare Workers AI (each with the opencode `providerID` values that map to it). `adapters/opencode.py` files each request under the matching platform (model label without the provider prefix, as OpenAI already does) and a one-off pass moves rows earlier versions filed under opencode. These platforms have no adapter of their own: `collect.py` treats one as installed only when it has usage rows in the 30 day window, and leaves it out of `usage.json` entirely otherwise. Cost is the row's own cost (`meta.cost_reported` is false if any row has tokens but no cost). The frontend builds their buttons and columns from `web/js/providers/harness.js`, and the column grid wraps after four. To add a provider opencode carries, add a line to `HARNESS` and a line to the table in `harness.js`. Standalone tools that keep their own logs (Gemini CLI, Copilot, Qwen Code, Mistral Vibe) are not read yet.
+`collector/providers.py` lists the model providers that opencode records but that get their own column: Google, DeepSeek, NVIDIA, Mistral, Qwen, Meta, GitHub Copilot, xAI Grok and Cloudflare Workers AI (each with the opencode `providerID` values that map to it). `adapters/opencode.py` files each request under the matching platform (model label without the provider prefix, as OpenAI already does) and a one-off pass moves rows earlier versions filed under opencode. These platforms have no adapter of their own: `collect.py` treats one as installed only when it has usage rows in the 30 day window, and leaves it out of `usage.json` entirely otherwise. Cost is the row's own cost (`meta.cost_reported` is false if any row has tokens but no cost). The frontend builds their buttons and columns from `web/js/providers/harness.js`, and the column grid wraps after four. To add a provider opencode carries, add a line to `HARNESS` and a line to the table in `harness.js`. Standalone tools that keep their own logs (Gemini CLI, Copilot, Qwen Code, Mistral Vibe) are read by `adapters/tools.py` into the same columns.
+
+opencode's own providers (`opencode`, `opencode-go`) stay in the opencode column. Every other provider without a named column, plus usage read from Filament and Pi, goes to **Other providers** (`other`). There it is labelled `<harness>/<provider>/<model>[-effort]` by `collector/labels.py`, so one column shows each harness and provider. `other` appears only once it has usage rows, and adds across computers in sync.
+
+## Filament and Pi
+
+Two harnesses keep their own local usage files and are read directly, with no call to any gateway:
+
+- **Filament** (`adapters/filament.py`) tails `requests.jsonl` in its data folder. It counts only direct provider requests with tokens: Filament's own `agent-loop` records duplicate the real upstream calls, and requests made by a coding agent Filament drives (opencode, Codex, Claude Code, Cursor and so on, or any `acp://` URL) are already counted by that agent's reader. A direct request whose user agent names another harness is skipped for the same reason. The effort is the suffix on the asked model name, `thinking` is already inside `output`, and `jjs` and `jjs-ai` are the same provider.
+- **Pi** (`adapters/pi.py`) walks `sessions/*/*.jsonl`. It counts assistant usage, a `toolResult`'s nested usage, `usage` entries and the optional usage of a compaction or branch summary. `reasoning` is already inside `output`. Provider and model come from the assistant message, not `model_change`. Session titles come from `session_info.name`, with the project folder from the header as a local fallback.
+
+Both are read-only, tail their files with a saved byte offset, re-read a file that shrank, and de-duplicate with `seen` keys. Their rows go to a named platform when the provider has one (`deepseek`, for example), otherwise to `other`. `TOKEN_BURN_FILAMENT_DIR` / `TOKEN_BURN_FILAMENT=0` and `PI_CODING_AGENT_SESSION_DIR` / `TOKEN_BURN_PI=0` configure or switch off each reader; see `docs/CONFIGURATION.md`.
 
 ## Unified schema
 
@@ -209,6 +223,7 @@ Install flow (zip builds): the wizard runs from wherever the zip was unzipped, c
 | `web/js/providers/claude.js` | Warm palette, "Main session" label, Claude notes |
 | `web/js/providers/cursor.js` | Cool palette, "Main agent" label, Cursor notes (including the subagent n/a note) |
 | `web/js/providers/opencode.js` | opencode palette, labels and notes (zero-cost note, no plan data message) |
+| `web/js/providers/other.js` | Other providers palette, labels and notes; appears after the named providers once it has usage |
 | `web/js/machines.js` | Per-computer filtering of Claude and opencode (sync only) |
 | `web/js/burn.js`, `web/css/burn.css` | Decorative header animation: compositor-only CSS keyframes, JS only pauses it when the tab is hidden or reduced motion is set |
 | `web/js/app.js` | Refresh loop, controls, the computer toggle row and Computers table, and the per-platform column |

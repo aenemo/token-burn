@@ -13,22 +13,39 @@ from collector.aggregate import build_platform_payload, build_usage_json
 from collector.plan import maybe_lookup
 from collector.store import Store
 
+# Readers whose rows are filed under another platform (Other providers or a named one), so they get no column.
+HARNESS_READERS = ("filament", "pi")
+
 
 def _platforms():
     # Imported lazily so a broken module only fails its own platform.
     from collector.adapters import claude as claude_adapter
     from collector.adapters import cursor as cursor_adapter
+    from collector.adapters import filament as filament_adapter
     from collector.adapters import opencode as opencode_adapter
     from collector.adapters import openai as openai_adapter
+    from collector.adapters import pi as pi_adapter
     from collector.plan import claude_plan, cursor_plan, openai_plan, opencode_plan
     base = [("claude", claude_adapter.collect, claude_plan.fetch, claude_installed),
             ("cursor", cursor_adapter.collect, cursor_plan.fetch, cursor_installed),
             ("opencode", opencode_adapter.collect, opencode_plan.fetch, opencode_installed),
             ("openai", openai_adapter.collect, openai_plan.fetch, openai_installed)]
+    # Filament and Pi read their own local files and file their rows (and opencode's non-own providers) under
+    # Other providers. They have no column of their own and no plan quota.
+    harnesses = [("filament", filament_adapter.collect, opencode_plan.fetch, filament_adapter.installed),
+                 ("pi", pi_adapter.collect, opencode_plan.fetch, pi_adapter.installed)]
     # Providers opencode records (DeepSeek, NVIDIA ...): the opencode adapter files their rows. A few also have
     # a standalone tool that is read too (Gemini CLI, Qwen Code ...: adapters/tools.py). They count as installed
-    # only once they have usage (see _usage_based).
-    return base + [(p, _tool_collect(p), opencode_plan.fetch, None) for p in providers.PLATFORMS]
+    # only once they have usage (see _usage_based). Other providers is filled by the adapters above and by
+    # opencode's own non-provider rows, so it has no reader of its own.
+    usage_based = [(p, _tool_collect(p), opencode_plan.fetch, None) for p in providers.PLATFORMS]
+    usage_based.append((providers.OTHER, _noop_collect, opencode_plan.fetch, None))
+    return base + harnesses + usage_based
+
+
+def _noop_collect(store, now, log, backfill=False):
+    """A platform filled by other adapters, not by a reader of its own."""
+    return {"status": "ok", "meta": {}}
 
 
 def _tool_collect(plat):
@@ -39,7 +56,8 @@ def _tool_collect(plat):
 
 
 def _usage_based(name):
-    return name in providers.PLATFORMS
+    """Platforms with no column of their own: they are read or filled, and appear only once they have rows."""
+    return name in providers.USAGE_BASED or name in HARNESS_READERS
 
 
 def claude_installed():
@@ -101,8 +119,10 @@ def run(backfill=False, now=None, platforms=None, log=None):
                     # no plan lookup, and installed is decided below once the rows are in. The tool reader
                     # runs here so a broken one only costs its own column.
                     try:
-                        collect_fn(store, now, log, backfill=backfill)
+                        res = collect_fn(store, now, log, backfill=backfill) or {}
                         store.commit()
+                        if isinstance(res, dict) and res.get("status") not in (None, "ok", "off"):
+                            log.info("%s: %s", name, res.get("status"))
                     except Exception as e:
                         log.error("%s collect failed: %s", name, type(e).__name__)
                     continue

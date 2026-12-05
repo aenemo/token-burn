@@ -213,13 +213,16 @@ class OpencodeRoutingTests(CodexBase):
         oa = self.store.usage_rows("openai", 0)
         oc = self.store.usage_rows("opencode", 0)
         self.assertEqual({r["model"] for r in oa}, {"gpt-6.1-sol"})
-        self.assertEqual({r["model"] for r in oc}, {"acme-ai/acme-code-deep"})
+        self.assertEqual({r["model"] for r in oc}, set())
         self.assertEqual(sum(r["input"] + r["output"] + r["cache_read"] for r in oa), 10 + 5 + 100 + 4 + 1)
-        self.assertEqual(sum(r["input"] + r["output"] for r in oc), 5)
+        other = self.store.usage_rows("other", 0)
+        self.assertEqual({r["model"] for r in other}, {"opencode/acme-ai/acme-code-deep"})
+        self.assertEqual(sum(r["input"] + r["output"] for r in other), 5)
         self.assertEqual(self.store.session_titles("openai"), {"s1": "private title"})   # c1 folds into its parent
         runs = build_platform_payload(self.store, "openai", NOW, {"status": "ok"})["subagent_runs"]
         self.assertEqual([r["agent_id"] for r in runs], ["c1"])
         self.assertEqual(self.store.subagent_runs("opencode", 0), [])
+        self.assertEqual(self.store.subagent_runs("other", 0), [])
         self.run_oc()                                                    # a second pass adds nothing
         self.assertEqual(len(self.store.usage_rows("openai", 0)), len(oa))
 
@@ -239,8 +242,10 @@ class OpencodeRoutingTests(CodexBase):
         self.store.commit()
         self.run_oc()
         self.assertEqual(sum(r["input"] + r["output"] for r in self.store.usage_rows("openai", 0)), 15)
-        self.assertEqual({r["model"] for r in self.store.usage_rows("opencode", 0)}, {"acme-ai/acme-code-deep"})
-        self.assertEqual(sum(r["input"] + r["output"] for r in self.store.usage_rows("opencode", 0)), 5)
+        self.assertEqual(self.store.usage_rows("opencode", 0), [])
+        self.assertEqual({r["model"] for r in self.store.usage_rows("other", 0)},
+                         {"opencode/acme-ai/acme-code-deep"})
+        self.assertEqual(sum(r["input"] + r["output"] for r in self.store.usage_rows("other", 0)), 5)
         self.run_oc()
         self.assertEqual(sum(r["input"] + r["output"] for r in self.store.usage_rows("openai", 0)), 15)
 

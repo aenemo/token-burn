@@ -10,6 +10,9 @@ never used never gets a column. To add a provider that opencode carries, add one
 """
 
 OPENCODE = "opencode"
+# Usage whose provider has no named column of its own. Adapters label each row with the harness that made the
+# request ("filament/jjs-ai/jjs-agent-xhigh"), so one column shows every such harness and provider.
+OTHER = "other"
 
 # platform id -> (display name, opencode provider ids that belong to it). Order is the column order.
 HARNESS = {
@@ -26,7 +29,15 @@ HARNESS = {
 
 PLATFORMS = tuple(HARNESS)
 
+# Platforms with no adapter and no provider split of their own: they appear only once they have usage rows.
+USAGE_BASED = PLATFORMS + (OTHER,)
+
 _BY_PROVIDER = {pid: plat for plat, (_name, pids) in HARNESS.items() for pid in pids}
+
+
+def harness_provider_ids():
+    """Every opencode provider id that belongs to a named column."""
+    return {pid for _name, pids in HARNESS.values() for pid in pids}
 
 
 def platform_of_provider(provider):

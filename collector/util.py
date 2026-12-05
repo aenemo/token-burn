@@ -293,6 +293,45 @@ def cursor_state_db():
     return (Path(xdg) if xdg else home / ".config") / tail
 
 
+def filament_dir():
+    """Filament's data folder (requests.jsonl and daily-usage.json); TOKEN_BURN_FILAMENT_DIR overrides."""
+    env = os.environ.get("TOKEN_BURN_FILAMENT_DIR")
+    if env:
+        return Path(env)
+    home = Path.home()
+    if sys.platform.startswith("win"):
+        base = os.environ.get("APPDATA")
+        return (Path(base) if base else home / "AppData" / "Roaming") / "Filament"
+    if sys.platform == "darwin":
+        return home / "Library" / "Application Support" / "Filament"
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    return (Path(xdg) if xdg else home / ".config") / "Filament"
+
+
+def pi_agent_dir():
+    """Pi's agent folder (settings.json and sessions); PI_CODING_AGENT_DIR overrides."""
+    env = os.environ.get("PI_CODING_AGENT_DIR")
+    return Path(env).expanduser() if env else Path.home() / ".pi" / "agent"
+
+
+def pi_sessions_dir():
+    """Pi's session folder. PI_CODING_AGENT_SESSION_DIR, then the sessionDir setting, then sessions/."""
+    env = os.environ.get("PI_CODING_AGENT_SESSION_DIR")
+    if env:
+        return Path(env).expanduser()
+    agent = pi_agent_dir()
+    try:
+        with open(agent / "settings.json", "r", encoding="utf-8") as f:
+            doc = json.load(f)
+        sd = doc.get("sessionDir") if isinstance(doc, dict) else None
+        if isinstance(sd, str) and sd.strip():
+            p = Path(sd).expanduser()
+            return p if p.is_absolute() else agent / p
+    except (OSError, ValueError, RecursionError):
+        pass
+    return agent / "sessions"
+
+
 # ---- physical computer fingerprint (multi-computer sync)
 
 HOST_FP_SALT = "token-burn-host-fp-v1"

@@ -6,7 +6,7 @@ read or logged: the query pulls just the time, model, cost and token fields.
 """
 import sqlite3
 
-from collector import providers, util
+from collector import labels, providers, util
 from collector.effort import normalise_effort
 from collector.schema import SubagentRun, UsageRecord
 
@@ -14,8 +14,13 @@ PLATFORM = "opencode"
 OPENAI = "openai"            # opencode's provider id for OpenAI / ChatGPT; collected as the OpenAI platform
 SPLIT_KEY = "opencode:openai_split"
 HARNESS_SPLIT_KEY = "opencode:provider_split"
+OTHER_SPLIT_KEY = "opencode:other_split"
 CLAUDE_CODE_KEY = "opencode:claude_code_dropped"
 CLAUDE_AGENT_KEY = "opencode:claude_agent_dropped"
+# opencode's own providers stay in the opencode column; every other provider it records, without a column of its
+# own, goes to Other providers with an opencode/ prefix. Add an id here to keep it with opencode.
+OPENCODE_OWN_PROVIDERS = ("opencode", "opencode-go")
+OTHER = providers.OTHER
 # opencode provider ids that run Claude Code itself. Claude Code writes those requests to its own transcripts, which
 # the Claude adapter reads, so counting them here too would count them twice. Other providers that offer Claude
 # models (a gateway, Bedrock ...) are not in Claude Code's transcripts and stay with opencode.
@@ -58,10 +63,17 @@ def _s(v):
 
 def platform_of(provider):
     """OpenAI-provider requests belong to the OpenAI platform, the providers in collector/providers.py to their
-    own platforms (DeepSeek, NVIDIA and so on); everything else stays with opencode."""
-    if _s(provider).strip().lower() == OPENAI:
+    own platforms (DeepSeek, NVIDIA and so on), opencode's own providers to opencode, and everything else to
+    Other providers."""
+    p = _s(provider).strip().lower()
+    if p == OPENAI:
         return OPENAI
-    return providers.platform_of_provider(provider) or PLATFORM
+    split = providers.platform_of_provider(p)
+    if split:
+        return split
+    if p in OPENCODE_OWN_PROVIDERS:
+        return PLATFORM
+    return OTHER
 
 
 def _split_openai(store):
@@ -88,6 +100,30 @@ def _split_providers(store):
 
 def is_claude_code(provider):
     return _s(provider).strip().lower() in CLAUDE_CODE_PROVIDERS
+
+
+def _split_other(store):
+    """Once: rows of providers that have no column of their own move from opencode to Other providers.
+
+    Earlier versions filed every non-split provider under opencode. Which prefixes moved is read from the
+    stored labels, not hard-coded, so a provider the user adds later is handled by the same pass.
+    """
+    if store.kv_get(OTHER_SPLIT_KEY):
+        return
+    keep = (set(OPENCODE_OWN_PROVIDERS) | {OPENAI} | providers.harness_provider_ids()
+            | set(CLAUDE_CODE_PROVIDERS))
+    prefixes = set()
+    for label in store.model_labels(PLATFORM):
+        if "/" not in label:
+            continue
+        prefix = label.split("/", 1)[0].strip().lower()
+        if prefix and prefix not in keep:
+            prefixes.add(prefix + "/")
+    for prefix in sorted(prefixes):
+        store.drop_model_prefix(PLATFORM, prefix)
+    if prefixes:
+        store.kv_set(LAST_TS_KEY, None)     # refetch the 30 days; seen keys are per platform, so they re-add under Other
+    store.kv_set(OTHER_SPLIT_KEY, 1)
 
 
 def _drop_claude_code(store):
@@ -175,6 +211,7 @@ def _collect(store, now, log, backfill):
     cutoff_ms = int((now - DAYS * 86400) * 1000)
     _split_openai(store)
     _split_providers(store)
+    _split_other(store)
     _drop_claude_code(store)
     last_ts = store.kv_get(LAST_TS_KEY)
     full = bool(backfill) or not isinstance(last_ts, (int, float))
@@ -217,9 +254,16 @@ def _collect(store, now, log, backfill):
         if not store.seen_add(plat, "oc|%s" % mid, int(ts // 60)):
             continue
         is_sub = bool(parent)
-        label, effort = model_label(prov, mod), effort_of(variant)
+        if plat == OTHER:
+            label = labels.harness_label(
+                "opencode", _s(prov).strip() or "unknown", _s(mod).strip(), _s(variant).strip().lower())
+            effort = ""
+        elif plat == PLATFORM:
+            label, effort = model_label(prov, mod), effort_of(variant)
+        else:
+            label = _s(mod).strip() or model_label(prov, mod)     # "gpt-6.1-terra": the provider has its own column
+            effort = effort_of(variant)
         if plat != PLATFORM:
-            label = _s(mod).strip() or label     # "gpt-6.1-terra" or "deepseek-chat": the provider has its own column
             split_sessions.setdefault(plat, set()).update(
                 x for x in (sess, parent) if isinstance(x, str) and x)
         store.add_usage(UsageRecord(
@@ -251,7 +295,7 @@ def _collect(store, now, log, backfill):
             agent_name=agent_name(r["type"], sid), session_id=r["parent"],
             model=r["model"], effort_level=r["effort"], t=r["t"], status="completed"))
     # titles for the platforms split out of opencode: the sessions each has usage for, and their parents
-    for plat in (OPENAI,) + providers.PLATFORMS:
+    for plat in (OPENAI, OTHER) + providers.PLATFORMS:
         known = split_sessions.get(plat, set()) | set(store.session_ids(plat))
         known.update(r["session_id"] for r in store.subagent_runs(plat, 0) if r["session_id"])
         if not known:

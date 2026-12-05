@@ -172,7 +172,7 @@ class OpencodeTitles(StoreBase):
         for i, sid in enumerate(("s1", "c1")):
             c = ms - (100 - i) * 1000
             data = {"time": {"created": c, "completed": c + 1000},
-                    "model": {"id": "deep", "providerID": "acme", "variant": "default"}, "cost": 0.5,
+                    "model": {"id": "deep", "providerID": "opencode-go", "variant": "default"}, "cost": 0.5,
                     "tokens": {"input": 10, "output": 5, "reasoning": 0, "cache": {"read": 0, "write": 0}}}
             con.execute("INSERT INTO session_message VALUES(?,?,?,?,?,?,?)",
                         ("m%d" % i, sid, "assistant", i, c, c + 2000, json.dumps(data)))

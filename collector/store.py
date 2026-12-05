@@ -136,6 +136,11 @@ class Store:
         self.db.execute("INSERT OR REPLACE INTO session_cost(platform, session_id, model, cost)"
                         " VALUES(?,?,?,?)", (platform, session_id, model, float(cost)))
 
+    def model_labels(self, platform):
+        """Distinct model labels stored for a platform (used to find rows a newer rule moves elsewhere)."""
+        return [r[0] for r in self.db.execute(
+            "SELECT DISTINCT model FROM usage_minute WHERE platform=? AND model IS NOT NULL", (platform,))]
+
     def drop_model_prefix(self, platform, prefix):
         """Delete one platform's stored usage, session totals and subagent runs whose model label starts
         with prefix (rows that moved to another platform and will be collected there again)."""

@@ -283,7 +283,7 @@ def build_platform_payload(store, platform, now, status_info):
         meta.setdefault("files", 0)
     else:
         meta["subagent_tokens_attributed"] = attributed
-        if platform == "opencode" or platform in providers.PLATFORMS:
+        if platform == "opencode" or platform in providers.USAGE_BASED:
             # some opencode models record cost 0 while using tokens, so the frontend should not present $0 as fact
             meta["cost_reported"] = not any(_tok(r) > 0 and not cost for r, cost, _ in allocated)
         elif platform == "openai":

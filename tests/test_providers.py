@@ -20,9 +20,13 @@ class MappingTests(unittest.TestCase):
                           ("cloudflare-workers-ai", "cloudflare")):
             self.assertEqual(providers.platform_of_provider(pid), plat, pid)
 
-    def test_unknown_and_bad_ids_stay_with_opencode(self):
-        for pid in ("opencode", "acme-ai", "", None, 5):
+    def test_unknown_and_bad_ids_go_to_other(self):
+        for pid in ("acme-ai", "", None, 5):
             self.assertIsNone(providers.platform_of_provider(pid))
+            self.assertEqual(opencode.platform_of(pid), "other")
+
+    def test_opencode_own_providers_stay(self):
+        for pid in ("opencode", "opencode-go", "OpenCode-Go"):
             self.assertEqual(opencode.platform_of(pid), "opencode")
 
     def test_openai_keeps_its_platform(self):
@@ -57,7 +61,8 @@ class SplitTests(unittest.TestCase):
         opencode.collect(self.store, NOW, None)
         self.assertEqual([r["model"] for r in self.rows("deepseek")], ["deepseek-chat"])
         self.assertEqual([r["model"] for r in self.rows("nvidia")], ["llama-nim"])
-        self.assertEqual([r["model"] for r in self.rows("opencode")], ["acme-ai/acme-code"])
+        self.assertEqual(self.rows("opencode"), [])
+        self.assertEqual([r["model"] for r in self.rows("other")], ["opencode/acme-ai/acme-code"])
 
     def test_old_opencode_rows_move_once(self):
         # an earlier version filed everything under opencode with a provider prefix
@@ -68,10 +73,12 @@ class SplitTests(unittest.TestCase):
                                          cost_usd=0.0, timestamp=NOW - 60, requests=1))
         self.store.commit()
         opencode.collect(self.store, NOW, None)
-        self.assertEqual([r["model"] for r in self.rows("opencode")], ["acme-ai/acme-code"])
+        self.assertEqual(self.rows("opencode"), [])
         self.assertEqual(len(self.rows("deepseek")), 1)
+        self.assertEqual([r["model"] for r in self.rows("other")], ["opencode/acme-ai/acme-code"])
         opencode.collect(self.store, NOW, None)     # a second pass changes nothing
         self.assertEqual(len(self.rows("deepseek")), 1)
+        self.assertEqual(len(self.rows("other")), 1)
 
 
 class CollectTests(unittest.TestCase):

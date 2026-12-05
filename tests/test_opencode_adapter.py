@@ -66,8 +66,14 @@ class Base(unittest.TestCase):
     def run_collect(self, now=NOW, **kw):
         return opencode.collect(self.store, now, None, **kw)
 
-    def usage(self):
-        return [dict(r) for r in self.store.usage_rows("opencode", 0)]
+    def usage(self, plat="opencode"):
+        return [dict(r) for r in self.store.usage_rows(plat, 0)]
+
+    def all_usage(self):
+        return self.usage("opencode") + self.usage("other")
+
+    def total_requests(self):
+        return sum(r["requests"] for r in self.all_usage())
 
 
 class MappingTests(Base):
@@ -86,39 +92,39 @@ class MappingTests(Base):
         res = self.run_collect()
         self.assertEqual(res["status"], "ok")
         self.assertEqual(res["meta"]["requests"], 3)
-        rows = {(r["model"], r["effort"], r["agent_kind"]): r for r in self.usage()}
-        self.assertEqual(set(rows), {("acme-ai/acme-code-deep", "", "primary"),
+        rows = {(r["model"], r["effort"], r["agent_kind"]): r for r in self.all_usage()}
+        self.assertEqual(set(rows), {("opencode/acme-ai/acme-code-deep", "", "primary"),
                                      ("opencode/big-pickle", "", "primary"),
-                                     ("x/m", "high", "subagent")})
-        a = rows[("acme-ai/acme-code-deep", "", "primary")]
+                                     ("opencode/x/m-high", "", "subagent")})
+        a = rows[("opencode/acme-ai/acme-code-deep", "", "primary")]
         self.assertEqual((a["input"], a["output"], a["cache_read"], a["cache_write"], a["requests"]),
                          (100, 25, 300, 7, 1))
         self.assertAlmostEqual(a["cost"], 0.25)
         comp = rows[("opencode/big-pickle", "", "primary")]
         self.assertEqual((comp["input"], comp["output"]), (50, 12))
-        self.assertEqual(rows[("x/m", "high", "subagent")]["agent_id"], "c1")
+        self.assertEqual(rows[("opencode/x/m-high", "", "subagent")]["agent_id"], "c1")
 
     def test_timestamp_uses_completed(self):
         self.run_collect()
-        r = [r for r in self.usage() if r["model"] == "acme-ai/acme-code-deep"][0]
+        r = [r for r in self.usage("other") if r["model"] == "opencode/acme-ai/acme-code-deep"][0]
         self.assertEqual(r["minute"], int((MS - 600 * 1000 + 5000) / 1000 // 60))
 
     def test_subagent_run(self):
         self.run_collect()
-        runs = self.store.subagent_runs("opencode", 0)
+        runs = self.store.subagent_runs("other", 0)
         self.assertEqual(len(runs), 1)
         r = runs[0]
         self.assertEqual((r["agent_id"], r["agent_type"], r["session_id"], r["model"], r["effort"]),
-                         ("c1", "explore", "s1", "x/m", "high"))
+                         ("c1", "explore", "s1", "opencode/x/m-high", ""))
         self.assertNotIn("private", r["agent_name"])
         self.assertEqual(r["agent_name"], "explore · c1")  # session id shorter than 6 characters
 
     def test_idempotent_rerun_and_backfill(self):
         self.run_collect()
-        before = self.usage()
+        before = self.all_usage()
         self.run_collect(now=NOW + 60)
         self.run_collect(now=NOW + 120, backfill=True)
-        self.assertEqual(self.usage(), before)
+        self.assertEqual(self.all_usage(), before)
 
     def test_incremental_picks_up_new_rows(self):
         self.run_collect()
@@ -130,7 +136,7 @@ class MappingTests(Base):
         con.close()
         res = self.run_collect(now=NOW + 60)
         self.assertEqual(res["meta"]["requests"], 1)
-        self.assertEqual(sum(r["requests"] for r in self.usage()), 4)
+        self.assertEqual(self.total_requests(), 4)
 
     def _insert(self, mid, sess, typ, seq, m):
         con = sqlite3.connect(str(self.db))
@@ -145,10 +151,10 @@ class MappingTests(Base):
         self.assertEqual(self.run_collect(now=NOW + 1200)["meta"]["requests"], 0)
         self._insert("fly", "s1", "assistant", 98, msg(10, (50, 60, 0, 0, 0)))
         self.assertEqual(self.run_collect(now=NOW + 1300)["meta"]["requests"], 1)
-        fly = [r for r in self.usage() if r["output"] == 60]
+        fly = [r for r in self.all_usage() if r["output"] == 60]
         self.assertEqual(len(fly), 1)
         self.assertEqual(fly[0]["output"], 60)
-        self.assertEqual(sum(r["requests"] for r in self.usage()), 4)
+        self.assertEqual(self.total_requests(), 4)
 
     def test_incomplete_compaction_deferred(self):
         self._insert("cmp", "s1", "compaction", 96, msg(10, (9, 9, 0, 0, 0), typ="compaction", completed=False))
@@ -158,7 +164,7 @@ class MappingTests(Base):
         self._insert("old", "s1", "assistant", 95, msg(26 * 3600, (7, 8, 0, 0, 0), completed=False))
         self.assertEqual(self.run_collect()["meta"]["requests"], 4)
         self.assertEqual(self.run_collect(now=NOW + 60)["meta"]["requests"], 0)
-        self.assertEqual(sum(r["requests"] for r in self.usage()), 4)
+        self.assertEqual(self.total_requests(), 4)
 
     def test_malformed_json_row_skipped(self):
         con = sqlite3.connect(str(self.db))
@@ -203,7 +209,7 @@ class MappingTests(Base):
         con.commit()
         con.close()
         self.run_collect(backfill=True)
-        self.assertEqual(sum(r["requests"] for r in self.usage()), 3)
+        self.assertEqual(self.total_requests(), 3)
 
     def test_read_only(self):
         before = self.db.read_bytes()
@@ -229,8 +235,8 @@ class ClaudeCodeProviderTests(Base):
     def test_claude_code_rows_skipped_and_other_claude_providers_kept(self):
         res = self.run_collect()
         self.assertEqual(res["meta"]["requests"], 1)
-        self.assertEqual([r["model"] for r in self.usage()], ["gateway/claude-sonnet-5-5"])
-        self.assertEqual(self.store.subagent_runs("opencode", 0), [])
+        self.assertEqual([r["model"] for r in self.usage("other")], ["opencode/gateway/claude-sonnet-5-5"])
+        self.assertEqual(self.store.subagent_runs("other", 0), [])
 
     def test_rows_stored_by_an_earlier_version_are_removed_once(self):
         from collector.schema import UsageRecord
@@ -241,7 +247,8 @@ class ClaudeCodeProviderTests(Base):
                                              output_tokens=5, cache_read_tokens=0, cache_write_tokens=0,
                                              cost_usd=0.0, timestamp=NOW - 600, requests=1))
         self.run_collect()
-        self.assertEqual(sorted({r["model"] for r in self.usage()}), ["gateway/claude-sonnet-5-5"])
+        self.assertEqual(self.usage(), [])
+        self.assertEqual(sorted({r["model"] for r in self.usage("other")}), ["opencode/gateway/claude-sonnet-5-5"])
         self.assertTrue(self.store.kv_get(opencode.CLAUDE_CODE_KEY))
         self.assertTrue(self.store.kv_get(opencode.CLAUDE_AGENT_KEY))
 
@@ -289,8 +296,8 @@ class StatusTests(Base):
 class PayloadTests(Base):
     def test_payload_arrays_and_meta(self):
         build_db(self.db, [
-            ("s1", "assistant", msg(600, (100, 20, 5, 300, 7))),
-            ("c1", "assistant", msg(300, (10, 1, 0, 40, 2))),
+            ("s1", "assistant", msg(600, (100, 20, 5, 300, 7), model=("opencode", "code-model", None))),
+            ("c1", "assistant", msg(300, (10, 1, 0, 40, 2), model=("opencode", "code-model", None))),
         ])
         self.run_collect()
         p = build_platform_payload(self.store, "opencode", NOW, {"status": "ok"})
@@ -298,7 +305,7 @@ class PayloadTests(Base):
         self.assertIs(p["meta"]["cost_reported"], False)
         self.assertIs(p["meta"]["subagent_tokens_attributed"], True)
         s = p["series"][0]
-        self.assertEqual(s["key"], "acme-ai/acme-code-deep")
+        self.assertEqual(s["key"], "opencode/code-model")
         self.assertEqual(sum(s["input"]), 110)
         self.assertEqual(sum(s["output"]), 26)
         self.assertEqual(sum(s["cache"]), 349)
@@ -312,15 +319,15 @@ class PayloadTests(Base):
                          ("c1", 10, 1, 42))
 
     def test_cost_reported_true(self):
-        build_db(self.db, [("s1", "assistant", msg(60, (1, 1, 0, 0, 0), cost=0.5))])
+        build_db(self.db, [("s1", "assistant", msg(60, (1, 1, 0, 0, 0), model=("opencode", "code-model", None), cost=0.5))])
         self.run_collect()
         p = build_platform_payload(self.store, "opencode", NOW, {"status": "ok"})
         self.assertIs(p["meta"]["cost_reported"], True)
         self.assertAlmostEqual(sum(p["series"][0]["cost"]), 0.5)
 
     def test_cost_reported_false_when_mixed(self):
-        build_db(self.db, [("s1", "assistant", msg(60, (1, 1, 0, 0, 0), cost=0.5)),
-                           ("s1", "assistant", msg(120, (2, 2, 0, 0, 0), cost=0))])
+        build_db(self.db, [("s1", "assistant", msg(60, (1, 1, 0, 0, 0), model=("opencode", "code-model", None), cost=0.5)),
+                           ("s1", "assistant", msg(120, (2, 2, 0, 0, 0), model=("opencode", "code-model", None), cost=0))])
         self.run_collect()
         p = build_platform_payload(self.store, "opencode", NOW, {"status": "ok"})
         self.assertIs(p["meta"]["cost_reported"], False)
@@ -336,9 +343,10 @@ class PayloadTests(Base):
         self.assertNotIn("cost_reported", p["meta"])
 
     def test_collect_run_wires_opencode(self):
-        build_db(self.db, [("s1", "assistant", msg(60, (1, 1, 0, 0, 0)))])
+        build_db(self.db, [("s1", "assistant", msg(60, (1, 1, 0, 0, 0), model=("opencode", "code-model", None)))])
         names = [e[0] for e in collect._platforms()]
-        self.assertEqual(names, ["claude", "cursor", "opencode", "openai"] + list(providers.PLATFORMS))
+        self.assertEqual(names, ["claude", "cursor", "opencode", "openai", "filament", "pi"]
+                         + list(providers.PLATFORMS) + ["other"])
         entry = [e for e in collect._platforms() if e[0] == "opencode"]
         d = Path(self.tmp) / "d"
         with mock.patch.object(util, "DATA_DIR", d), mock.patch.object(util, "DB_PATH", d / "usage.db"),                 mock.patch.object(util, "USAGE_JSON", d / "usage.json"):

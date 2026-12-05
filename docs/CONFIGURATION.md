@@ -22,6 +22,11 @@ The server binds to `127.0.0.1` only. A non-loopback client gets 403, and reques
 | `CURSOR_STATE_DB` | Path to Cursor's `state.vscdb` | Overrides the per-OS default location |
 | `CURSOR_PROJECTS_DIR` | Path to Cursor's `projects` folder | Overrides `~/.cursor/projects`, used to label Cursor agent runs with their project |
 | `TOKEN_BURN_OPENCODE_DB` | Path to opencode's `opencode.db` | Overrides the default location below |
+| `TOKEN_BURN_FILAMENT_DIR` | Path to Filament's data folder | Defaults to `%APPDATA%\Filament` on Windows, `~/Library/Application Support/Filament` on macOS, `$XDG_CONFIG_HOME/Filament` on Linux |
+| `TOKEN_BURN_FILAMENT` | `0` turns the Filament reader off | Default on |
+| `PI_CODING_AGENT_SESSION_DIR` | Path to Pi's sessions folder | The same variable Pi uses. Defaults to the `sessionDir` setting, then `~/.pi/agent/sessions` |
+| `PI_CODING_AGENT_DIR` | Pi's agent folder | Defaults to `~/.pi/agent` |
+| `TOKEN_BURN_PI` | `0` turns the Pi reader off | Default on |
 | `CODEX_HOME` | Codex data folder (OpenAI section) | Defaults to `~/.codex` |
 | `XDG_DATA_HOME` | Base folder for opencode's data | Honoured on every OS when `TOKEN_BURN_OPENCODE_DB` is not set |
 | `CLAUDE_CONFIG_DIR` | Claude's folder (projects, credentials, settings) instead of `~/.claude` | Same variable Claude Code uses. `token-burn install` honours it when registering the hook |
@@ -123,9 +128,19 @@ Set `CURSOR_STATE_DB` to override.
 
 opencode's data is a read-only SQLite file at `~/.local/share/opencode/opencode.db` on every OS (including Windows and macOS). If `XDG_DATA_HOME` is set, the file is `$XDG_DATA_HOME/opencode/opencode.db`. Set `TOKEN_BURN_OPENCODE_DB` to override both. opencode counts as installed once this file exists.
 
-Only the v2 layout (`session_v2` and `session_message` tables) is supported; any other layout shows the status "unsupported opencode data format". The file is opened read-only and never written, and opencode's credential tables are never read. Per request, the model label is `provider/model`, the effort is the model variant, reasoning tokens are added to output, compaction rows are included, and a child session counts as a subagent. Requests from the `claude-code` and `claude-agent` providers (opencode running Claude Code itself) are skipped here, because Claude Code's own transcripts already feed the Claude column; Claude models offered by any other provider stay in opencode. opencode has no plan quota, so no plan lookup is made.
+Only the v2 layout (`session_v2` and `session_message` tables) is supported; any other layout shows the status "unsupported opencode data format". The file is opened read-only and never written, and opencode's credential tables are never read. Per request, the model label is `provider/model`, the effort is the model variant, reasoning tokens are added to output, compaction rows are included, and a child session counts as a subagent. Requests from the `claude-code` and `claude-agent` providers (opencode running Claude Code itself) are skipped here, because Claude Code's own transcripts already feed the Claude column. opencode's own providers (`opencode`, `opencode-go`) stay in the opencode column; every other provider without a named column is filed under **Other providers** with the label `opencode/<provider>/<model>[-effort]`. A one-off clean-up moves rows that earlier versions stored under opencode. opencode has no plan quota, so no plan lookup is made.
 
 Cost: opencode records cost 0 for free or gateway models, so cost can read US$0.00. The page shows a note when any model with token use reported no cost (`meta.cost_reported` is false). Token use is the figure to rely on. Totals match opencode's own session totals to within about 0.4 percent (a known gap, probably rows still in progress, which are counted only once they complete, or after 24 hours if abandoned).
+
+## Filament request log
+
+Filament (https://filamentdev.com) writes one JSON record per request to `requests.jsonl` in its data folder (`%APPDATA%\Filament` on Windows). The reader tails that file with a saved byte offset, re-reading it if it shrank or was rotated, and takes only the request id, time, status, token counts, cost, model, route, upstream ids and the session id. Email, plan, paths, prompt and command text are never stored or logged. `daily-usage.json` is not read as a source; it agrees with `requests.jsonl`.
+
+Skipped, so nothing is counted twice: the `agent-loop` records that duplicate each real upstream call, requests made by a coding agent Filament drives (`opencode`, `codex`, `claude-code`, `cursor` and so on, or any `acp://` URL), and a direct request whose user agent names another harness Token Burn already reads (`opencode`, `ai-sdk`, `claude-code`, `codex`, `cursor`, `pi-coding-agent`). `thinking` is part of `output` in Filament's records and is not added again. A request with no tokens is skipped. The effort is the suffix on the asked model name (`jjs/jjs-agent-xhigh` gives `xhigh`), and `jjs` and `jjs-ai` are the same provider.
+
+## Pi sessions
+
+Pi (https://docs.pi.dev) keeps one JSONL file per session under `sessions/--<path>--/<time>_<session>.jsonl`. The reader walks those files with a per-file byte offset and re-reads a file that shrank. It counts an assistant message's `usage`, a `toolResult`'s nested `usage` (for work a tool did), a `usage` entry written by an extension, and the optional `usage` of a `compaction` or `branch_summary` entry. `reasoning` is already inside `output` and is never added again. Provider and model come from the assistant message, not from `model_change`, because a virtual model's change names a different model from the one that answered. A named provider (for example `deepseek`) goes to its own column; everything else goes to **Other providers** as `pi/<provider>/<model>[-effort]`. Message text is never stored or logged. `--no-session` runs leave no file.
 
 ## Claude plan credentials
 

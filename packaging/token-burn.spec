@@ -9,8 +9,9 @@ a = Analysis(
     pathex=[ROOT],
     datas=[(os.path.join(ROOT, "web"), "web")],
     hiddenimports=[
-        "collector", "collector.collect", "collector.util", "collector.adapters",
+        "collector", "collector.collect", "collector.util", "collector.labels", "collector.adapters",
         "collector.adapters.claude", "collector.adapters.cursor", "collector.adapters.opencode",
+        "collector.adapters.filament", "collector.adapters.pi",
         "collector.plan", "collector.plan.opencode_plan",
         "collector.aggregate", "collector.sync", "collector.sync.config", "collector.sync.validate",
         "collector.sync.export", "collector.sync.peers", "collector.sync.merge",

@@ -355,7 +355,7 @@ def build_export(local_payloads, local_plan_samples, cfg, now, app_version=None,
         ad = adopted["platforms"].get(name) if adopted else None
         if not isinstance(payload, dict) or payload.get("installed") is False:
             if ad is None:
-                if name not in providers.PLATFORMS:     # a provider never used is left out entirely
+                if name not in providers.USAGE_BASED:     # a provider never used is left out entirely
                     plats[name] = {"installed": False}
                 continue
             payload = {}

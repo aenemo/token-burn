@@ -172,6 +172,16 @@ class FrontendContract(unittest.TestCase):
         self.assertEqual(f["loMs"], s + 31 * 60000)
         self.assertEqual(f["hiMs"], s + 61 * 60000)
 
+    def test_other_provider_file(self):
+        html = read("index.html")
+        self.assertLess(html.index("providers/harness.js"), html.index("providers/other.js"))
+        self.assertLess(html.index("providers/other.js"), html.index("js/app.js"))
+        other = read("js/providers/other.js")
+        self.assertRegex(other, r"id:\s*'other'")
+        self.assertIn("Other providers", other)
+        self.assertIn("TokenBurn.harnessOrder.push('other')", other)
+        self.assertIn("planUnavailable: true", other)
+
     def test_columns_use_subgrid_alignment(self):
         css = read("css/app.css")
         self.assertIn("@supports (grid-template-rows: subgrid)", css)

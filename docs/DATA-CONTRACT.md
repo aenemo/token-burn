@@ -6,6 +6,8 @@ Every module, script and page in this project follows this file. If code and thi
 
 `platforms` may also hold `google`, `deepseek`, `nvidia`, `mistral`, `qwen`, `meta`, `copilot`, `xai` and `cloudflare`, each shaped like `opencode` (no plan quota, `meta.cost_reported`). A key is present only when that provider has usage in the window. They add across computers in sync, like opencode.
 
+`platforms` may also hold `other` ("Other providers"), shaped like `opencode`. It holds usage whose provider has no column of its own, from any harness that reads it: opencode providers other than `opencode` and `opencode-go`, Filament, and Pi. Its model label is `<harness>/<provider>/<model>[-effort]` (`collector/labels.py`), and the effort is part of the label, so `effort_level` is empty for these rows and the effort is not shown twice. A request appears once: Filament's `agent-loop` duplicate records, the coding agents Filament drives, and its direct requests made by another harness's user agent are skipped. `other` is present only when it has usage in the window and adds across computers in sync.
+
 ## House rules
 
 - **Australian English.** Dates in the UI are en-AU (dd/mm/yyyy, 24-hour). Numbers are formatted with `en-AU`. Money is shown as `US$`.
@@ -38,6 +40,7 @@ collector/__init__.py
 collector/util.py         constants, atomic_write_json, FileLock, get_logger, iso, parse_ts, claude_dir, cursor_state_db
 collector/schema.py       dataclasses below
 collector/effort.py       normalise_effort, split_cursor_model
+collector/labels.py       harness_label, split_suffix (Other providers labels)
 collector/store.py        Store (SQLite)
 collector/aggregate.py    build_platform_payload, build_usage_json
 collector/plan/__init__.py      maybe_lookup (shared 10-minute throttle)
@@ -46,6 +49,8 @@ collector/plan/cursor_plan.py   fetch(log) -> (status, pools)
 collector/adapters/__init__.py
 collector/adapters/claude.py    collect(store, now, log, backfill=False) -> dict
 collector/adapters/cursor.py    collect(store, now, log, backfill=False) -> dict
+collector/adapters/filament.py  collect(store, now, log, backfill=False) -> dict
+collector/adapters/pi.py        collect(store, now, log, backfill=False) -> dict
 collector/collect.py      entry point: python -m collector.collect [--backfill]
 collector/import_history.py   one-off: python -m collector.import_history [--claude-src P] [--cursor-src P] (plan samples from the old apps, read-only, idempotent)
 hooks/claude_subagent_hook.py
@@ -78,11 +83,11 @@ def opencode_db() -> Path                    # TOKEN_BURN_OPENCODE_DB, else $XDG
 ```python
 @dataclass
 class UsageRecord:
-    platform: str            # "claude" | "cursor" | "opencode" | "openai"
+    platform: str            # "claude" | "cursor" | "opencode" | "openai" | a providers.py split | "other"
     agent_kind: str          # "primary" | "subagent"
     agent_id: str            # "" for primary; Claude agent id, or Cursor subagent conversation id
     session_id: str          # Claude sessionId, or Cursor conversationId ("" if unknown)
-    model: str               # base model, without effort suffix; "Auto Cost" for default/auto/synthetic/unknown
+    model: str               # base model, without effort suffix; "Auto Cost" for default/auto/synthetic/unknown. Other-provider rows carry the harness label with the effort inside it
     effort_level: str        # "" | "low" | "medium" | "high" | "extra" | "max" | other lowercase word
     input_tokens: int
     output_tokens: int
