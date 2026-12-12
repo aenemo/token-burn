@@ -46,6 +46,8 @@ class Base(unittest.TestCase):
         self.root = Path(self.tmp) / "Filament"
         self.root.mkdir()
         self.log = self.root / "requests.jsonl"
+        self.runs = self.root / "runs"
+        self.spaces = self.root / "spaces"
         self.store = Store(os.path.join(self.tmp, "t.db"))
         p = mock.patch.dict(os.environ, {"TOKEN_BURN_FILAMENT_DIR": str(self.root)})
         p.start()
@@ -63,6 +65,45 @@ class Base(unittest.TestCase):
 
     def rows(self, plat="other"):
         return [dict(r) for r in self.store.usage_rows(plat, 0)]
+
+    def run_start(
+        self,
+        rid,
+        kind="agent-turn",
+        title="jjs/jjs-agent",
+        chain="",
+        root="",
+        parent=None,
+    ):
+        self.runs.mkdir(exist_ok=True)
+        meta = {}
+        if chain:
+            meta["chain"] = chain
+        if root:
+            meta["root"] = root
+        entry = {
+            "type": "run-start",
+            "kind": kind,
+            "title": title,
+            "parentId": parent,
+            "meta": meta,
+        }
+        with open(self.runs / (rid + ".jsonl"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+
+    def space_log(self, entries):
+        """entries: [(chain, title, at), ...] written as Filament's finished-chat log lines."""
+        self.spaces.mkdir(exist_ok=True)
+        log = [
+            {
+                "at": at,
+                "key": "finished:" + chain,
+                "text": "\u201c%s\u201d finished a turn" % title,
+            }
+            for chain, title, at in entries
+        ]
+        with open(self.spaces / "space.json", "w", encoding="utf-8") as f:
+            json.dump({"log": log}, f)
 
 
 class RecordTests(Base):
@@ -179,6 +220,83 @@ class RecordTests(Base):
         self.write([rec(2)])  # the file shrank
         self.assertEqual(self.run_collect()["meta"]["requests"], 0)
         self.assertEqual(sum(r["requests"] for r in self.rows()), 2)
+
+
+class SessionNameTests(Base):
+    def test_agent_run_uses_chat_title(self):
+        self.space_log([("abc", "My chat", 1)])
+        self.run_start("run1", chain="abc", root="C:/work/proj")
+        self.write([rec(1, clientSession="", agentOf="run1")])
+        self.run_collect()
+        self.assertEqual(self.rows()[0]["session_id"], "run1")
+        self.assertEqual(self.store.session_titles("other")["run1"], "My chat")
+        self.assertEqual(self.store.session_title_sources("other")["run1"][1], "app")
+
+    def test_top_level_without_a_title_uses_the_project_folder(self):
+        self.run_start("run1", chain="old", root="C:/work/Filament-Train-Prompt")
+        self.write([rec(1, clientSession="", agentOf="run1")])
+        self.run_collect()
+        self.assertEqual(self.rows()[0]["session_id"], "run1")
+        self.assertEqual(
+            self.store.session_titles("other")["run1"], "Filament-Train-Prompt"
+        )
+        self.assertEqual(
+            self.store.session_title_sources("other")["run1"][1], "project"
+        )
+
+    def test_subagent_usage_folds_into_the_parent_chat(self):
+        self.space_log([("abc", "My chat", 1)])
+        self.run_start("parent", chain="abc", root="C:/work/proj")
+        self.run_start("child", kind="subagent", title="scout sa_1", parent="parent")
+        self.write([rec(1, clientSession="", agentOf="child")])
+        self.run_collect()
+        self.assertEqual(self.rows()[0]["session_id"], "parent")
+        self.assertEqual(self.store.session_titles("other")["parent"], "My chat")
+
+    def test_subagent_without_a_parent_uses_its_own_name(self):
+        self.run_start("child", kind="subagent", title="scout sa_1", parent="missing")
+        self.write([rec(1, clientSession="", agentOf="child")])
+        self.run_collect()
+        self.assertEqual(self.rows()[0]["session_id"], "child")
+        self.assertEqual(self.store.session_titles("other")["child"], "scout sa_1")
+
+    def test_memory_sessions_keep_their_id(self):
+        self.write([rec(1, clientSession="memory-1", agentOf="run1")])
+        self.run_collect()
+        self.assertEqual(self.rows()[0]["session_id"], "memory-1")
+
+    def test_old_unnamed_rows_move_once(self):
+        from collector.schema import UsageRecord
+
+        self.store.add_usage(
+            UsageRecord(
+                platform="other",
+                agent_kind="primary",
+                agent_id="",
+                session_id="",
+                model="filament/jjs-ai/jjs-agent",
+                effort_level="",
+                input_tokens=5,
+                output_tokens=5,
+                cache_read_tokens=0,
+                cache_write_tokens=0,
+                cost_usd=0.0,
+                timestamp=NOW - 60,
+                requests=1,
+            )
+        )
+        self.store.seen_add("other", "fil|r1", 0)
+        self.store.commit()
+        self.space_log([("abc", "My chat", 1)])
+        self.run_start("run1", chain="abc", root="C:/work/proj")
+        self.write([rec(1, clientSession="", agentOf="run1")])
+        self.run_collect()
+        rows = self.rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["session_id"], "run1")
+        self.assertEqual(sum(r["requests"] for r in rows), 1)
+        self.run_collect()
+        self.assertEqual(sum(r["requests"] for r in self.rows()), 1)
 
 
 class StatusTests(Base):

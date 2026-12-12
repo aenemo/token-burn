@@ -14,6 +14,7 @@ another harness pointed at Filament's local endpoint is skipped when its user ag
 
 import json
 import os
+import re
 
 from collector import labels, providers, util
 from collector.effort import normalise_effort
@@ -22,7 +23,10 @@ from collector.schema import UsageRecord
 PLATFORM = providers.OTHER
 DAYS = 30
 OFFSET_KEY = "filament:offset"
+SESSION_SPLIT_KEY = "filament:session_split"
 LOG_NAME = "requests.jsonl"
+RUNS_DIR = "runs"
+SPACES_DIR = "spaces"
 MAX_LINE = 32 * 1024 * 1024
 # Filament's upstream id -> the provider id the dashboard uses. jjs and jjs-ai are the same gateway.
 PROVIDER_ALIASES = {"jjs": "jjs-ai", "jjs-ai": "jjs-ai"}
@@ -98,6 +102,106 @@ def split_model_effort(model, upstream_model):
     return labels.split_suffix(name, base)
 
 
+def _title_from_log_text(text):
+    """The chat title Filament records in a space log line such as “My chat” finished a turn."""
+    if not isinstance(text, str):
+        return ""
+    m = re.match(r"^[\u201c\"']?(.*?)[\u201d\"']\s+finished\b", text, re.S)
+    if m:
+        return m.group(1).strip()
+    return text.split(" finished", 1)[0].strip(" \u201c\u201d\"'")
+
+
+def _chain_titles(root):
+    """{chain id: chat title} from Filament's space logs, newest title per chain."""
+    out = {}
+    for path in sorted((root / SPACES_DIR).glob("*.json")):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                doc = json.load(f)
+        except (OSError, ValueError):
+            continue
+        log = doc.get("log") if isinstance(doc, dict) else None
+        for entry in log if isinstance(log, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            key, text, at = entry.get("key"), entry.get("text"), entry.get("at") or 0
+            if not (
+                isinstance(key, str)
+                and key.startswith("finished:")
+                and isinstance(text, str)
+            ):
+                continue
+            title = _title_from_log_text(text)
+            chain = key.split(":", 1)[1].strip()
+            if title and (chain not in out or at >= out[chain][1]):
+                out[chain] = (title, at)
+    return {chain: value[0] for chain, value in out.items()}
+
+
+def _run_info(root, run_id, cache):
+    """The first line (run-start) of runs/<run_id>.jsonl: kind, parent, title, chain and project root."""
+    if run_id in cache:
+        return cache[run_id]
+    info = None
+    path = root / RUNS_DIR / (run_id + ".jsonl")
+    if run_id and path.is_file():
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                entry = json.loads(f.readline())
+            if isinstance(entry, dict):
+                meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
+                info = {
+                    "kind": _s(entry.get("kind")),
+                    "parent": _s(entry.get("parentId")),
+                    "title": _s(entry.get("title")),
+                    "chain": _s(meta.get("chain")),
+                    "root": _s(meta.get("root")),
+                }
+        except (OSError, ValueError):
+            info = None
+    cache[run_id] = info
+    return info
+
+
+def _session_name(root, agent_of, chains, cache):
+    """(session id, title, title source) for one agent run.
+
+    A subagent's usage is filed under its parent chat, so one chat is one session. The title is the chat
+    title Filament keeps in its space log, the subagent's own name, or the project folder it ran in.
+    """
+    if not agent_of:
+        return "", "", ""
+    info = _run_info(root, agent_of, cache)
+    sid = agent_of
+    subagent_title = ""
+    if info and info["kind"] == "subagent":
+        subagent_title = info["title"]
+        parent = _run_info(root, info["parent"], cache) if info["parent"] else None
+        if parent:
+            info, sid = parent, info["parent"]
+    if not info:
+        return sid, "", ""
+    if info["chain"] in chains:
+        return sid, chains[info["chain"]], "app"
+    if info["root"]:
+        return sid, os.path.basename(info["root"].rstrip("\\/")), "project"
+    if subagent_title:
+        return sid, subagent_title, "app"
+    return sid, "", ""
+
+
+def _session_split(store):
+    """Once: rows stored before sessions were named are dropped and re-read under their run ids."""
+    if store.kv_get(SESSION_SPLIT_KEY):
+        return
+    store.drop_model_prefix(PLATFORM, "filament/")
+    store.drop_seen_prefix(PLATFORM, "fil|")
+    store.kv_set(OFFSET_KEY, 0)
+    store.kv_set(SESSION_SPLIT_KEY, 1)
+    store.commit()
+
+
 def _record(rec, now):
     """A UsageRecord for one parsed line, or None when the line is not a request this reader counts."""
     if not isinstance(rec, dict):
@@ -134,10 +238,14 @@ def _record(rec, now):
         if effort_field == "default":
             effort_field = ""
     rid = _s(rec.get("id")).strip()
+    client_session = _s(rec.get("clientSession")).strip()
+    agent_of = _s(rec.get("agentOf")).strip()
     return {
         "platform": plat,
         "key": "fil|%s" % (rid or "%s|%s|%.3f" % (provider, model, ts)),
-        "session": _s(rec.get("clientSession")).strip(),
+        "session": client_session or agent_of,
+        "client_session": client_session,
+        "agent_of": agent_of,
         "model": label,
         "effort": effort_field,
         "input": i,
@@ -178,6 +286,10 @@ def collect(store, now, log, backfill=False):
     if not path.is_file():
         return {"status": "Filament request log not found", "meta": {}}
     try:
+        _session_split(store)
+        root = util.filament_dir()
+        chains = _chain_titles(root)
+        run_cache = {}
         size = path.stat().st_size
         off = 0 if backfill else int(store.kv_get(OFFSET_KEY) or 0)
         if (
@@ -190,27 +302,35 @@ def collect(store, now, log, backfill=False):
                 rec = _record(json.loads(line), now)
             except (ValueError, UnicodeDecodeError):
                 rec = None
-            if rec is not None and store.seen_add(
-                rec["platform"], rec["key"], int(rec["ts"] // 60)
-            ):
-                store.add_usage(
-                    UsageRecord(
-                        platform=rec["platform"],
-                        agent_kind="primary",
-                        agent_id="",
-                        session_id=rec["session"],
-                        model=rec["model"],
-                        effort_level=rec["effort"],
-                        input_tokens=rec["input"],
-                        output_tokens=rec["output"],
-                        cache_read_tokens=rec["cache_read"],
-                        cache_write_tokens=rec["cache_write"],
-                        cost_usd=rec["cost"],
-                        timestamp=rec["ts"],
-                        requests=1,
+            if rec is not None:
+                if rec["agent_of"] and not rec["client_session"]:
+                    sid, title, source = _session_name(
+                        root, rec["agent_of"], chains, run_cache
                     )
-                )
-                requests += 1
+                    rec["session"] = sid
+                    if sid and title:
+                        store.upsert_session_title(
+                            rec["platform"], sid, title, source, rec["ts"]
+                        )
+                if store.seen_add(rec["platform"], rec["key"], int(rec["ts"] // 60)):
+                    store.add_usage(
+                        UsageRecord(
+                            platform=rec["platform"],
+                            agent_kind="primary",
+                            agent_id="",
+                            session_id=rec["session"],
+                            model=rec["model"],
+                            effort_level=rec["effort"],
+                            input_tokens=rec["input"],
+                            output_tokens=rec["output"],
+                            cache_read_tokens=rec["cache_read"],
+                            cache_write_tokens=rec["cache_write"],
+                            cost_usd=rec["cost"],
+                            timestamp=rec["ts"],
+                            requests=1,
+                        )
+                    )
+                    requests += 1
             off = end
         store.kv_set(OFFSET_KEY, off)
         store.commit()

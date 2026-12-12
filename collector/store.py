@@ -141,6 +141,12 @@ class Store:
         return [r[0] for r in self.db.execute(
             "SELECT DISTINCT model FROM usage_minute WHERE platform=? AND model IS NOT NULL", (platform,))]
 
+    def drop_seen_prefix(self, platform, prefix):
+        """Delete seen keys of one platform whose key starts with prefix (so a clean re-read can add them)."""
+        want = prefix.lower()
+        self.db.execute("DELETE FROM seen WHERE platform=? AND substr(lower(key), 1, ?) = ?",
+                        (platform, len(want), want))
+
     def drop_model_prefix(self, platform, prefix):
         """Delete one platform's stored usage, session totals and subagent runs whose model label starts
         with prefix (rows that moved to another platform and will be collected there again)."""
